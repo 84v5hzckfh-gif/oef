@@ -3,7 +3,7 @@
 // Vooraf bewaard: de app en een klein lijstbeeld per oefening. De 3D-gegevens (en de twee beelden) van een oefening
 // worden bewaard zodra ze een keer geladen zijn (anders zou de app honderden MB op de telefoon zetten).
 // Verhoog VERSIE als de bestandenlijst verandert.
-const VERSIE = "croef-v3";
+const VERSIE = "croef-v4";
 const BESTANDEN = [
  "./",
  "index.html",
@@ -12,6 +12,7 @@ const BESTANDEN = [
  "icon-512.png",
  "apple-touch-icon.png",
  "oefeningen/LICENTIES.txt",
+ "offline.json",
  "oefeningen/bodyweight-squat-klein.jpg",
  "oefeningen/barbell-squat-klein.jpg",
  "oefeningen/pause-squat-klein.jpg",

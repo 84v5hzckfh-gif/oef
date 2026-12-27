@@ -123,6 +123,15 @@ ul.fouten li::before{top:19px}
 ul.fouten button{display:block;width:100%;text-align:left;background:none;border:0;color:var(--ink);font:inherit;padding:10px 4px 10px 22px;min-height:44px;cursor:pointer}
 ul.fouten button[aria-pressed="true"]{color:var(--niet);font-weight:700}
 ul.fouten button:disabled{cursor:default;color:var(--ink)}
+.offline h2{margin:0 0 4px}
+.rij-offline{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+.rij-offline button{flex:1 1 140px;min-height:44px}
+.rij-offline button[aria-pressed="true"]{border-color:var(--lijn);font-weight:700}
+#offlineBalk{width:100%;height:10px;margin-top:12px;accent-color:var(--lijn)}
+#offlineMelding:empty{display:none}
+#offlineMelding{margin:10px 0 0}
+#offlineStop{margin-top:10px;min-height:44px}
+#offline [hidden]{display:none}
 </style>
 </head>
 <body class="app">
@@ -134,10 +143,20 @@ ul.fouten button:disabled{cursor:default;color:var(--ink)}
 <section id="scrLijst" class="screen">
   <input id="zoek" class="fill" type="search" name="search-oefening" autocomplete="off" placeholder="Zoek een oefening" aria-label="Zoek een oefening">
   <div id="groepen" class="chips" role="group" aria-label="Groep"></div>
+  <div id="offline" class="card offline" hidden>
+    <h2>Alles offline</h2>
+    <p class="muted small">Zet alle oefeningen op dit toestel, dan werkt alles zonder internet. Alleen op wifi.</p>
+    <div class="rij-offline">
+      <button type="button" class="btn sec" data-model="male" aria-pressed="false">Man</button>
+      <button type="button" class="btn sec" data-model="female" aria-pressed="false">Vrouw</button>
+    </div>
+    <progress id="offlineBalk" max="1" value="0" hidden></progress>
+    <p id="offlineMelding" class="small" role="status" aria-live="polite"></p>
+    <button id="offlineStop" type="button" class="btn sec" hidden>Stop</button>
+  </div>
   <p id="aantal" class="muted small"></p>
   <div id="lijst"></div>
   <p id="leeg" class="empty" hidden>Geen oefening gevonden.</p>
-  <p class="note">Beelden gemaakt uit open-source 3D-modellen (MIT); namen van de oefeningen zoals in dat pakket (Engels). De bewegingen en de rode spieren zijn door de makers van die modellen bepaald en nog niet door MTC gekeurd.</p>
 </section>
 <section id="scrOef" class="screen" hidden>
   <div class="card" id="oefKaart"></div>
@@ -8729,6 +8748,138 @@ uniform float paint_bias, paint_gain, paint_most;`).replace("#include <map_fragm
   if (document.readyState !== "loading") start();
   else document.addEventListener("DOMContentLoaded", start);
 })(globalThis);
+
+"use strict";
+// "Alles offline": per model (man of vrouw) alle 3D-gegevens en beelden van alle oefeningen op het toestel zetten.
+// De lijst (offline.json) maakt bouw.js. Bewaard in dezelfde cache als de service worker gebruikt (zie bron/sw.js),
+// onder hetzelfde adres zonder ?query, zodat de app ze daarna zonder internet vindt.
+(function () {
+  const CACHE = "croef-data";        // gelijk aan BEELDEN in bron/sw.js
+  const LIJST = "offline.json";
+  const TEGELIJK = 4;                // bestanden tegelijk ophalen
+  const MODELLEN = Object.freeze([{ code: "male", naam: "Man" }, { code: "female", naam: "Vrouw" }]);
+  const MB = 1e6;
+
+  const $ = (sel) => document.querySelector(sel);
+  const basis = () => new URL("./", location.href).href;
+  const sleutel = (pad) => new URL(pad, basis()).href;
+  const mb = (bytes) => Math.round(bytes / MB) + " MB";
+  const getal = (n) => n.toLocaleString("nl-NL");
+
+  let lijst = null;                  // { male: {bytes, bestanden}, female: {...} }
+  let bezig = null;                  // { code, stop: AbortController }
+
+  async function laadLijst() {
+    if (lijst) return lijst;
+    const res = await fetch(LIJST);
+    if (!res.ok) throw new Error("lijst " + res.status);
+    const data = await res.json();
+    for (const m of MODELLEN) {
+      const d = data[m.code];
+      if (!d || !Array.isArray(d.bestanden) || !d.bestanden.every((p) => typeof p === "string" && /^[A-Za-z0-9._/-]+$/.test(p) && !p.includes(".."))) throw new Error("lijst onbruikbaar");
+    }
+    lijst = data;
+    return lijst;
+  }
+
+  async function aanwezig(code) {
+    const cache = await caches.open(CACHE);
+    let n = 0;
+    for (const p of lijst[code].bestanden) if (await cache.match(sleutel(p))) n++;
+    return n;
+  }
+
+  function knop(code) { return $('#offline button[data-model="' + code + '"]'); }
+  function melding(tekst) { $("#offlineMelding").textContent = tekst; }
+
+  function tekenKnop(m, n) {
+    const totaal = lijst[m.code].bestanden.length;
+    const k = knop(m.code);
+    k.textContent = n >= totaal ? m.naam + " · staat erop" : m.naam + " · " + mb(lijst[m.code].bytes);
+    k.setAttribute("aria-pressed", String(n >= totaal));
+  }
+
+  async function telAlles() {
+    for (const m of MODELLEN) tekenKnop(m, await aanwezig(m.code));
+  }
+
+  async function genoegRuimte(bytes) {
+    if (!navigator.storage || !navigator.storage.estimate) return true;
+    const { quota, usage } = await navigator.storage.estimate();
+    return !quota || quota - (usage || 0) > bytes;
+  }
+
+  async function haal(m) {
+    const d = lijst[m.code];
+    if (!navigator.onLine) { melding("Geen internet. Zet wifi aan en probeer het opnieuw."); return; }
+    if (!(await genoegRuimte(d.bytes))) { melding("Niet genoeg ruimte op dit toestel voor " + m.naam + " (" + mb(d.bytes) + ")."); return; }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    const stop = new AbortController();
+    bezig = { code: m.code, stop };
+    zetBezig(true);
+    const cache = await caches.open(CACHE);
+    const metSw = Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);
+    const totaal = d.bestanden.length;
+    let klaar = 0, fout = 0, volgende = 0;
+    const voortgang = () => {
+      $("#offlineBalk").value = klaar / totaal;
+      melding(m.naam + ": " + getal(klaar) + " van " + getal(totaal) + " bestanden" + (fout ? ", " + getal(fout) + " niet gelukt" : ""));
+    };
+    voortgang();
+    async function werker() {
+      while (volgende < totaal && !stop.signal.aborted) {
+        const pad = d.bestanden[volgende++];
+        const key = sleutel(pad);
+        try {
+          if (!(await cache.match(key))) {
+            const res = await fetch(key, { signal: stop.signal });
+            if (!res.ok || res.redirected) throw new Error(String(res.status));
+            // Met service worker bewaart die het bestand zelf; zonder doen we het hier.
+            if (metSw) await res.arrayBuffer(); else await cache.put(key, res);
+          }
+          klaar++;
+        } catch (e) {
+          if (stop.signal.aborted) return;
+          fout++;
+        }
+        voortgang();
+      }
+    }
+    await Promise.all(Array.from({ length: TEGELIJK }, werker));
+    bezig = null;
+    zetBezig(false);
+    if (stop.signal.aborted) melding(m.naam + ": gestopt bij " + getal(klaar) + " van " + getal(totaal) + ". Wat binnen is blijft bewaard; tik nog eens om verder te gaan.");
+    else if (fout) melding(m.naam + ": " + getal(fout) + " bestanden niet gelukt. Tik nog eens om ze op te halen.");
+    else melding(m.naam + ": alle oefeningen staan op dit toestel en werken zonder internet.");
+    await telAlles().catch(() => {});
+  }
+
+  function zetBezig(aan) {
+    for (const m of MODELLEN) knop(m.code).disabled = aan;
+    $("#offlineStop").hidden = !aan;
+    $("#offlineBalk").hidden = !aan;
+  }
+
+  async function start() {
+    const vak = $("#offline");
+    if (!vak || !("caches" in window)) return;   // zonder Cache-opslag (bijv. http) geen knop
+    try {
+      await laadLijst();
+    } catch (e) {
+      return;                                     // lijst niet te halen (offline, nooit geladen): vak blijft verborgen
+    }
+    vak.hidden = false;
+    for (const m of MODELLEN) {
+      tekenKnop(m, 0);
+      knop(m.code).addEventListener("click", () => { if (!bezig) haal(m).catch(() => { bezig = null; zetBezig(false); melding("Downloaden lukte niet. Probeer het opnieuw."); }); });
+    }
+    $("#offlineStop").addEventListener("click", () => { if (bezig) bezig.stop.abort(); });
+    telAlles().catch(() => {});
+  }
+
+  if (document.readyState !== "loading") start();
+  else document.addEventListener("DOMContentLoaded", start);
+})();
 </script>
 </body>
 </html>
