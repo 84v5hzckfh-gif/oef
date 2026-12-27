@@ -145,7 +145,7 @@ ul.fouten button:disabled{cursor:default;color:var(--ink)}
   <div id="groepen" class="chips" role="group" aria-label="Groep"></div>
   <div id="offline" class="card offline" hidden>
     <h2>Alles offline</h2>
-    <p class="muted small">Zet alle oefeningen op dit toestel, dan werkt alles zonder internet. Alleen op wifi.</p>
+    <p class="muted small">Zet alle oefeningen op dit toestel. Download het liefst op wifi; daarna heb je geen internet meer nodig.</p>
     <div class="rij-offline">
       <button type="button" class="btn sec" data-model="male" aria-pressed="false">Man</button>
       <button type="button" class="btn sec" data-model="female" aria-pressed="false">Vrouw</button>
@@ -8782,10 +8782,15 @@ uniform float paint_bias, paint_gain, paint_most;`).replace("#include <map_fragm
     return lijst;
   }
 
-  async function aanwezig(code) {
+  // Eén keer alle adressen uit de cache lezen (per bestand opvragen duurt op een iPhone lang).
+  async function inCache() {
     const cache = await caches.open(CACHE);
+    return new Set((await cache.keys()).map((req) => req.url.split("?")[0]));
+  }
+
+  function aanwezig(code, adressen) {
     let n = 0;
-    for (const p of lijst[code].bestanden) if (await cache.match(sleutel(p))) n++;
+    for (const p of lijst[code].bestanden) if (adressen.has(sleutel(p))) n++;
     return n;
   }
 
@@ -8800,7 +8805,8 @@ uniform float paint_bias, paint_gain, paint_most;`).replace("#include <map_fragm
   }
 
   async function telAlles() {
-    for (const m of MODELLEN) tekenKnop(m, await aanwezig(m.code));
+    const adressen = await inCache();
+    for (const m of MODELLEN) tekenKnop(m, aanwezig(m.code, adressen));
   }
 
   async function genoegRuimte(bytes) {
@@ -8818,7 +8824,6 @@ uniform float paint_bias, paint_gain, paint_most;`).replace("#include <map_fragm
     bezig = { code: m.code, stop };
     zetBezig(true);
     const cache = await caches.open(CACHE);
-    const metSw = Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);
     const totaal = d.bestanden.length;
     let klaar = 0, fout = 0, volgende = 0;
     const voortgang = () => {
@@ -8834,8 +8839,8 @@ uniform float paint_bias, paint_gain, paint_most;`).replace("#include <map_fragm
           if (!(await cache.match(key))) {
             const res = await fetch(key, { signal: stop.signal });
             if (!res.ok || res.redirected) throw new Error(String(res.status));
-            // Met service worker bewaart die het bestand zelf; zonder doen we het hier.
-            if (metSw) await res.arrayBuffer(); else await cache.put(key, res);
+            // Zelf bewaren en wachten tot het erin staat (de service worker bewaart het ook, maar zonder te wachten).
+            await cache.put(key, res);
           }
           klaar++;
         } catch (e) {
@@ -8850,7 +8855,11 @@ uniform float paint_bias, paint_gain, paint_most;`).replace("#include <map_fragm
     zetBezig(false);
     if (stop.signal.aborted) melding(m.naam + ": gestopt bij " + getal(klaar) + " van " + getal(totaal) + ". Wat binnen is blijft bewaard; tik nog eens om verder te gaan.");
     else if (fout) melding(m.naam + ": " + getal(fout) + " bestanden niet gelukt. Tik nog eens om ze op te halen.");
-    else melding(m.naam + ": alle oefeningen staan op dit toestel en werken zonder internet.");
+    else {
+      melding(m.naam + ": alle oefeningen staan op dit toestel en werken zonder internet.");
+      tekenKnop(m, totaal);
+      return;
+    }
     await telAlles().catch(() => {});
   }
 
